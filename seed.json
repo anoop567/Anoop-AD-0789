@@ -1,0 +1,26 @@
+{
+  "accounts": [
+    {"id": "a_hdfc", "name": "HDFC Bank", "type": "bank", "opening": 0},
+    {"id": "a_sbi", "name": "SBI", "type": "bank", "opening": 0},
+    {"id": "a_canara", "name": "Canara Bank", "type": "bank", "opening": 0},
+    {"id": "a_kotak", "name": "Kotak Bank", "type": "bank", "opening": 0},
+    {"id": "a_cash", "name": "Cash", "type": "cash", "opening": 0}
+  ],
+  "cards": [
+    {"id": "c_hdfc", "name": "HDFC Card", "limit": 100000, "opening": 22559, "billDay": 14, "dueDay": 4},
+    {"id": "c_axis", "name": "Axis Card", "limit": 15000, "opening": 11650, "billDay": 25, "dueDay": 14}
+  ],
+  "items": [
+    {"id": "i_vehicle", "name": "Vehicle Loan", "kind": "loan", "lender": "HDFC", "amount": 8866, "total": 250753, "start": "2025-10-05", "every": 1, "count": 36, "auto": true},
+    {"id": "i_phone", "name": "Phone Loan", "kind": "loan", "lender": "HDB Financial", "amount": 3600, "total": 76377, "start": "2026-10-04", "every": 1, "count": 24, "auto": true, "warn": "Start year assumed as 2026. Edit if different."},
+    {"id": "i_loan1l", "name": "Personal Loan", "kind": "loan", "lender": "", "amount": 4000, "total": 100000, "start": "2026-09-19", "every": 1, "count": 25, "auto": true, "warn": "Tenure not given. Set to 25 months (1,00,000 / 4,000). Edit if different."},
+    {"id": "i_emi1", "name": "HDFC Card EMI 1", "kind": "emi", "lender": "HDFC Card, billed on 14th", "amount": 4702.111111111111, "total": 42319, "start": "2026-09-14", "every": 1, "count": 9, "paid": [1, 2, 3]},
+    {"id": "i_emi2", "name": "HDFC Card EMI 2", "kind": "emi", "lender": "HDFC Card, billed on 14th", "amount": 5456.583333333333, "total": 65479, "start": "2026-09-14", "every": 1, "count": 12, "paid": [1, 2, 3]},
+    {"id": "i_lic", "name": "LIC Premium", "kind": "insurance", "lender": "LIC", "amount": 9099, "start": "2026-03-28", "every": 6, "count": 20, "paid": [1, 2], "warn": "Treated as 9,099 per half-yearly premium for 10 years."},
+    {"id": "i_chit1", "name": "Chitty 1", "kind": "chit", "lender": "", "amount": 5000, "total": 60000, "start": "2026-08-15", "every": 1, "count": 12, "auto": true},
+    {"id": "i_chit2", "name": "Chitty 2", "kind": "chit", "lender": "", "amount": 1000, "total": 27000, "start": "2025-08-15", "every": 1, "count": 27, "paid": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16], "warn": "Due day assumed as the 15th. Edit if different."},
+    {"id": "i_wifi", "name": "WiFi", "kind": "bill", "lender": "", "amount": 860, "start": "2026-12-20", "every": 1, "count": 0, "paid": [], "warn": "Due day assumed as the 20th. Edit if different."},
+    {"id": "i_cb_axis", "name": "Axis Card bill", "kind": "cardbill", "cardId": "c_axis", "amount": 0, "start": "2026-12-14", "every": 1, "count": 0, "paid": []},
+    {"id": "i_cb_hdfc", "name": "HDFC Card bill", "kind": "cardbill", "cardId": "c_hdfc", "amount": 0, "start": "2027-01-04", "every": 1, "count": 0, "paid": []}
+  ]
+}
