@@ -133,7 +133,7 @@ h3{font-size:19px;margin:6px 0 2px;letter-spacing:-.01em}
 .st-over .tick{border-color:var(--rd)}.st-soon .tick{border-color:var(--am)}
 .st-paid .grow b{color:var(--mu);text-decoration:line-through;text-decoration-color:rgba(141,155,196,.5)}
 .stl{font-size:12px;font-weight:600}
-.st-over .stl{color:var(--rd)}.st-soon .stl{color:var(--am)}.st-up .stl{color:var(--mu)}.st-paid .stl{color:var(--gr)}
+.st-unb .stl{color:var(--mu)}.st-over .stl{color:var(--rd)}.st-soon .stl{color:var(--am)}.st-up .stl{color:var(--mu)}.st-paid .stl{color:var(--gr)}
 
 /* debts */
 .item{padding:14px}
@@ -247,12 +247,18 @@ function nextUnpaid(it){const set=new Set(it.paid);for(let k=1;k<=2000;k++){if(i
 function stats(it){const N=it.count||0,n=it.paid.length;const remN=N?Math.max(0,N-n):0;const nk=nextUnpaid(it);return{N,n,remN,paidAmt:n*it.amount,bal:N?remN*it.amount:0,nk,next:nk?dueOf(it,nk):null,end:N?dueOf(it,N):null}}
 function instLabel(it,k){const lab={loan:'EMI',emi:'EMI',chit:'Chit',insurance:'Premium',bill:'Bill',cardbill:'Statement'}[it.kind]||'Payment';return it.count?lab+' '+k+'/'+it.count:lab}
 function perLabel(it){const e=it.every||1;return e===1?'Monthly':e===6?'Half-yearly':e===12?'Yearly':e===3?'Quarterly':'Every '+e+' months'}
+/* credit card cycle: spends are "not billed" until the bill date, then due on the due date */
+function cycleDue(c,fromStr){const t=pd(fromStr);let bill=addM(t.getFullYear(),t.getMonth()+1,c.billDay,0);if(bill<t)bill=addM(t.getFullYear(),t.getMonth()+1,c.billDay,1);let due=addM(bill.getFullYear(),bill.getMonth()+1,c.dueDay,0);if(due<=bill)due=addM(bill.getFullYear(),bill.getMonth()+1,c.dueDay,1);return due}
+function billDateOf(c,due){return addM(due.getFullYear(),due.getMonth()+1,c.billDay,c.dueDay<=c.billDay?-1:0)}
+function migrate(s){if((s.v||1)<2){for(const it of s.items){if(it.kind!=='cardbill'||(it.paid&&it.paid.length))continue;const c=s.cards.find(x=>x.id===it.cardId);if(c)it.start=ymd(cycleDue(c,'2026-12-13'))}s.v=2}
+  if(s.v<3){for(const it of s.items){if(it.kind!=='emi'||it.cardId)continue;const c=s.cards.find(x=>/hdfc/i.test(x.name));if(!c)continue;const b=pd(it.start);if(b.getDate()!==c.billDay)continue;it.cardId=c.id;it.start=ymd(addM(b.getFullYear(),b.getMonth()+1,c.dueDay,c.dueDay<=c.billDay?1:0))}s.v=3}
+  return s}
 
 /* ================= state ================= */
 function build(seed){
   const t0=pd(today());
   const s=JSON.parse(JSON.stringify(seed));
-  s.v=1;s.accounts=s.accounts||[];s.cards=s.cards||[];s.items=s.items||[];s.tx=[];s.seq=0;
+  s.v=3;s.accounts=s.accounts||[];s.cards=s.cards||[];s.items=s.items||[];s.tx=[];s.seq=0;
   s.cats=DEFCATS.map(x=>x.slice());s.srcs=DEFSRC.map(x=>x.slice());
   s.settings={lastFrom:(s.accounts.find(a=>a.type==='cash')||s.accounts[0]||{}).id||'',pinHash:null,lastBackup:null,hintOff:false};
   s.items.forEach(it=>{
@@ -262,7 +268,7 @@ function build(seed){
   });
   return s;
 }
-function loadState(){try{const r=localStorage.getItem(KEY);if(r){const s=JSON.parse(r);if(s&&Array.isArray(s.items)&&Array.isArray(s.accounts)&&Array.isArray(s.tx))return s}}catch(e){}return null}
+function loadState(){try{const r=localStorage.getItem(KEY);if(r){const s=JSON.parse(r);if(s&&Array.isArray(s.items)&&Array.isArray(s.accounts)&&Array.isArray(s.tx))return migrate(s)}}catch(e){}return null}
 function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){toast('Could not save. Export a backup now.','err')}}
 
 /* ================= balances ================= */
@@ -272,7 +278,10 @@ const cardOut=(c,B)=>c.opening+(B[c.id]||0);
 function totals(){const B=bal();let banks=0,owed=0;S.accounts.forEach(a=>banks+=accBal(a,B));S.cards.forEach(c=>owed+=cardOut(c,B));return{B,banks,owed}}
 const nameOf=id=>{const a=S.accounts.find(x=>x.id===id)||S.cards.find(x=>x.id===id);return a?a.name:''};
 const isCard=id=>!!S.cards.find(c=>c.id===id);
-function itemAmt(it){if(it.kind==='cardbill'){const c=S.cards.find(x=>x.id===it.cardId);return c?Math.max(0,r2(cardOut(c,bal()))):0}return it.amount}
+function stmtAmt(c,bill){const ds=ymd(bill);let o=c.opening;for(const t of S.tx)for(const f of t.fx||[])if(f.a===c.id&&t.date<=ds)o+=f.d;return Math.max(0,r2(Math.min(o,cardOut(c,bal()))))}
+function cardInfo(it,k){const c=S.cards.find(x=>x.id===it.cardId);if(!c)return null;const due=dueOf(it,k);const bill=billDateOf(c,due);return{c,due,bill,billed:bill<=pd(today())}}
+function itemAmt(it,k){if(it.kind==='cardbill'){const i=cardInfo(it,k||nextUnpaid(it)||1);if(!i)return 0;return i.billed?stmtAmt(i.c,i.bill):Math.max(0,r2(cardOut(i.c,bal())))}return it.amount}
+function cardLine(c){const cb=S.items.find(i=>i.kind==='cardbill'&&i.cardId===c.id);const k=cb?nextUnpaid(cb):null;if(!k)return'';const i=cardInfo(cb,k);return i.billed?'Billed. Pay by '+fd(i.due,false):'Not billed yet. Bills on '+fd(i.bill,false)}
 function fxPay(from,amt){if(!from||from==='none')return[];return isCard(from)?[{a:from,d:amt}]:[{a:from,d:-amt}]}
 function addTx(o){
   const now=new Date();const date=o.date||today();
@@ -286,10 +295,11 @@ function duesRows(Y,M){
   for(const it of S.items){
     const k=kInMonth(it,Y,M);if(!k)continue;
     const due=dueOf(it,k);const paid=it.paid.includes(k);const dd=daysTo(due);
-    const st=paid?'paid':dd<0?'over':dd<=7?'soon':'up';
-    let amt=itemAmt(it);
+    let amt=itemAmt(it,k),unb=false,bill=null;
+    if(it.cardId){const i=cardInfo(it,k);if(i){bill=i.bill;unb=!paid&&!i.billed}}
+    const st=paid?'paid':unb?'unb':dd<0?'over':dd<=7?'soon':'up';
     if(paid){const t=findPayTx(it.id,k);if(t)amt=t.amount}
-    rows.push({it,k,due,st,amt,dd});
+    rows.push({it,k,due,st,amt,dd,bill});
   }
   rows.sort((a,b)=>a.due-b.due||a.it.name.localeCompare(b.it.name));
   return rows;
@@ -297,18 +307,18 @@ function duesRows(Y,M){
 const findPayTx=(id,k)=>{for(let i=S.tx.length-1;i>=0;i--){const t=S.tx[i];if(t.kind==='due'&&t.ref&&t.ref.item===id&&t.ref.k===k)return t}return null};
 function alerts(){
   const out=[];
-  for(const it of S.items){const k=nextUnpaid(it);if(!k)continue;const due=dueOf(it,k);const dd=daysTo(due);if(dd<=3)out.push({it,k,due,dd,amt:itemAmt(it)})}
+  for(const it of S.items){const k=nextUnpaid(it);if(!k)continue;const due=dueOf(it,k);const dd=daysTo(due);if(it.cardId){const i=cardInfo(it,k);if(!i||!i.billed)continue}if(dd<=3)out.push({it,k,due,dd,amt:itemAmt(it,k)})}
   out.sort((a,b)=>a.due-b.due);return out;
 }
-function stLabel(r){if(r.st==='paid')return'Paid';if(r.dd<0)return-r.dd+(r.dd===-1?' day late':' days late');if(r.dd===0)return'Due today';if(r.dd===1)return'Tomorrow';return'In '+r.dd+' days'}
+function stLabel(r){if(r.st==='paid')return'Paid';if(r.st==='unb')return'Bills '+fd(r.bill,false);if(r.dd<0)return-r.dd+(r.dd===-1?' day late':' days late');if(r.dd===0)return'Due today';if(r.dd===1)return'Tomorrow';return'In '+r.dd+' days'}
 
 /* ================= small ui bits ================= */
 function toast(msg,type){const t=$('#toast');t.textContent=msg;t.className='show'+(type==='err'?' err':'');clearTimeout(toast.h);toast.h=setTimeout(()=>{t.className=''},2300)}
 function chip(g,v,label,subtxt,on,cls){return '<button type="button" class="chip '+(cls||'')+(on?' on':'')+'" data-act="chip" data-g="'+g+'" data-v="'+esc(v)+'"><span>'+label+'</span>'+(subtxt?'<i>'+subtxt+'</i>':'')+'</button>'}
 function walletChips(g,sel,o){
   o=o||{};const B=bal();let h='<div class="chips">';
-  for(const a of S.accounts)h+=chip(g,a.id,esc(a.name),fmt(accBal(a,B)),sel===a.id);
-  if(o.cards!==false)for(const c of S.cards)h+=chip(g,c.id,esc(c.name),'credit, owe '+fmt(cardOut(c,B)),sel===c.id,'cc');
+  for(const a of S.accounts)h+=chip(g,a.id,esc(a.name),'',sel===a.id);
+  if(o.cards!==false)for(const c of S.cards)h+=chip(g,c.id,esc(c.name),'credit card',sel===c.id,'cc');
   if(o.none)h+=chip(g,'none','No balance change','',sel==='none');
   return h+'</div>';
 }
@@ -347,10 +357,11 @@ function vAdd(){
   }
   h+='<div class="rh"><span>Accounts and cards</span><button class="mini" data-act="transfer">Move money</button></div><div class="rail">';
   for(const a of S.accounts)h+='<button class="tile" data-act="acct" data-id="'+a.id+'"><span>'+esc(a.name)+'</span><b class="n '+(accBal(a,T.B)<0?'rd':'')+'">'+fmt(accBal(a,T.B))+'</b></button>';
-  for(const c of S.cards){const o=cardOut(c,T.B),u=c.limit?Math.min(100,Math.max(0,o/c.limit*100)):0;h+='<button class="tile cc" data-act="card" data-id="'+c.id+'"><span>'+esc(c.name)+' (owe)</span><b class="n rd">'+fmt(o)+'</b><div class="bar '+(u>80?'hot':u>50?'mid':'')+'"><i style="width:'+u+'%"></i></div><small>'+fmt(Math.max(0,c.limit-o))+' free of '+fmt(c.limit)+'</small></button>'}
+  for(const c of S.cards){const o=cardOut(c,T.B);h+='<button class="tile cc" data-act="card" data-id="'+c.id+'"><span>'+esc(c.name)+' (owed)</span><b class="n rd">'+fmt(o)+'</b><small>'+esc(cardLine(c))+'</small></button>'}
   h+='<button class="tile" data-act="newacct" style="min-width:110px;border-style:dashed"><span>Add</span><b class="pri">+ New</b></button></div>';
   h+='<h2>Log an expense</h2><section class="card cut"><div class="amtwrap"><span>₹</span><input id="amt" class="in amt-in n" inputmode="decimal" placeholder="0" autocomplete="off"></div>';
-  h+='<span class="lbl">Category</span><div class="chips cats">'+S.cats.map(c=>chip('cat',c[0],'<span>'+c[1]+'</span> '+esc(c[0]),'',ui.sel.cat===c[0])).join('')+'<button class="chip" data-act="newcat" style="border-style:dashed"><span class="pri">+ New</span></button></div>';
+  const open=ui.catMore||S.cats.findIndex(c=>c[0]===ui.sel.cat)>=8;
+  h+='<span class="lbl">Category</span><div class="chips cats">'+(open?S.cats:S.cats.slice(0,8)).map(c=>chip('cat',c[0],'<span>'+c[1]+'</span> '+esc(c[0]),'',ui.sel.cat===c[0])).join('')+(open?'<button class="chip" data-act="newcat" style="border-style:dashed"><span class="pri">+ New</span></button>':'<button class="chip" data-act="catmore" style="border-style:dashed"><span class="pri">More</span></button>')+'</div>';
   h+='<span class="lbl">Paid from</span>'+walletChips('from',ui.sel.from);
   h+='<div class="two"><div><span class="lbl">Date</span><input id="date" type="date" class="in" value="'+td+'"></div><div><span class="lbl">Note (optional)</span><input id="note" class="in" placeholder="e.g. Petrol, 5L" autocomplete="off"></div></div>';
   h+='<button class="btn" data-act="addexp">Add expense</button></section>';
@@ -366,7 +377,7 @@ function vIncome(){
   if(!S.srcs.find(c=>c[0]===ui.sel.src))ui.sel.src=S.srcs[0][0];
   if(!validWallet(ui.sel.to,false))ui.sel.to=(S.accounts.find(a=>a.type==='bank')||S.accounts[0]||{}).id;
   let h='<div class="mn"><button data-act="mnav" data-w="I" data-d="-1" aria-label="Previous month">‹</button><b>'+ymLabel(ym)+'</b><button data-act="mnav" data-w="I" data-d="1" aria-label="Next month">›</button></div>';
-  h+='<section class="card plain"><div class="g3"><div><span>Income</span><b class="gr">'+fmt(tot)+'</b></div><div><span>Expenses</span><b>'+fmt(spent)+'</b></div><div><span>Loans and bills paid</span><b>'+fmt(paid)+'</b></div></div><div class="kpis" style="grid-template-columns:1fr;margin-top:12px"><div><span class="lbl">Left over this month</span><b class="'+(tot-spent-paid<0?'rd':'gr')+'">'+fmt(tot-spent-paid)+'</b></div></div></section>';
+  h+='<section class="card plain"><div class="g3"><div><span>Income</span><b class="gr">'+fmt(tot)+'</b></div><div><span>Spent</span><b>'+fmt(spent+paid)+'</b></div><div><span>Left</span><b class="'+(tot-spent-paid<0?'rd':'gr')+'">'+fmt(tot-spent-paid)+'</b></div></div></section>';
   h+='<h2>Add income</h2><section class="card cut"><div class="amtwrap"><span>₹</span><input id="iamt" class="in amt-in n" inputmode="decimal" placeholder="0" autocomplete="off"></div>';
   h+='<span class="lbl">Source</span><div class="chips cats">'+S.srcs.map(c=>chip('src',c[0],'<span>'+c[1]+'</span> '+esc(c[0]),'',ui.sel.src===c[0])).join('')+'</div>';
   h+='<span class="lbl">Credited to</span>'+walletChips('to',ui.sel.to,{cards:false});
@@ -381,18 +392,18 @@ function vIncome(){
 function vDues(){
   const [Y,M]=ui.ymD.split('-').map(Number);
   const rows=duesRows(Y,M);
-  const fixed=rows.filter(r=>r.it.kind!=='cardbill');
+  const fixed=rows.filter(r=>r.it.kind!=='cardbill'&&r.st!=='unb');
   const tot=fixed.reduce((a,r)=>a+r.amt,0),paid=fixed.filter(r=>r.st==='paid').reduce((a,r)=>a+r.amt,0);
-  const cb=rows.filter(r=>r.it.kind==='cardbill'&&r.st!=='paid').reduce((a,r)=>a+r.amt,0);
-  const pc=rows.length?Math.round(rows.filter(r=>r.st==='paid').length/rows.length*100):0;
+  const cb=rows.filter(r=>r.it.kind==='cardbill'&&r.st!=='paid'&&r.st!=='unb').reduce((a,r)=>a+r.amt,0);
+  const live=rows.filter(r=>r.st!=='unb');const pc=live.length?Math.round(live.filter(r=>r.st==='paid').length/live.length*100):0;
   let h='<div class="mn"><button data-act="mnav" data-w="D" data-d="-1" aria-label="Previous month">‹</button><b>'+ymLabel(ui.ymD)+'</b><button data-act="mnav" data-w="D" data-d="1" aria-label="Next month">›</button></div>';
-  h+='<section class="card plain"><div class="dhead"><div class="ring" style="--p:'+pc+'" data-t="'+pc+'%"></div><div class="dstats"><div><span class="lbl">EMIs and bills</span><b>'+fmt(tot)+'</b></div><div><span class="lbl">Paid</span><b class="gr">'+fmt(paid)+'</b></div><div><span class="lbl">Still to pay</span><b class="'+(tot-paid>0?'am':'gr')+'">'+fmt(tot-paid)+'</b></div><div><span class="lbl">Card bills due</span><b class="rd">'+fmt(cb)+'</b></div></div></div></section>';
-  const groups=[['over','Overdue'],['soon','Due within 7 days'],['up','Upcoming'],['paid','Paid']];
+  h+='<section class="card plain"><div class="dhead"><div class="ring" style="--p:'+pc+'" data-t="'+pc+'%"></div><div class="dstats" style="display:block"><span class="lbl">Left to pay this month</span><b style="font-size:26px;letter-spacing:-.02em" class="'+(tot-paid>0?'am':'gr')+'">'+fmt(tot-paid)+'</b><span class="lbl" style="margin:4px 0 0">Paid '+fmt(paid)+' of '+fmt(tot)+(cb>0?' · card bills '+fmt(cb):'')+'</span></div></div></section>';
+  const groups=[['over','Overdue'],['soon','Due within 7 days'],['up','Upcoming'],['unb','Credit cards, not billed yet'],['paid','Paid']];
   for(const [k,title] of groups){
     const g=rows.filter(r=>r.st===k);if(!g.length)continue;
     h+='<h2>'+title+'</h2><div class="list">'+g.map(r=>{
-      const sub=instLabel(r.it,r.k)+' · '+DOW[r.due.getDay()]+' '+fd(r.due,false);
-      return '<button class="due st-'+r.st+'" data-act="duerow" data-id="'+r.it.id+'" data-k="'+r.k+'"><span class="tick">✓</span><span class="grow"><b>'+esc(r.it.name)+'</b><small>'+esc(sub)+'</small></span><span class="r"><b class="n">'+fmt(r.amt)+'</b><span class="stl">'+stLabel(r)+'</span></span></button>';
+      const sub=r.st==='unb'?'Pay by '+DOW[r.due.getDay()]+' '+fd(r.due,false):instLabel(r.it,r.k)+' · '+DOW[r.due.getDay()]+' '+fd(r.due,false);
+      return '<button class="due st-'+r.st+'" data-act="duerow" data-id="'+r.it.id+'" data-k="'+r.k+'"><span class="tick">✓</span><span class="grow"><b>'+esc(r.it.name)+'</b><small>'+esc(sub)+'</small></span><span class="r"><b class="n">'+(r.st==='unb'?'≈ ':'')+fmt(r.amt)+'</b><span class="stl">'+stLabel(r)+'</span></span></button>';
     }).join('')+'</div>';
   }
   if(!rows.length)h+='<div class="list"><div class="empty">Nothing is due in this month.</div></div>';
@@ -429,9 +440,9 @@ function itemCard(it){
   const balLbl={loan:'Balance to pay',emi:'Balance to pay',chit:'Left to pay',insurance:'Premiums left'}[it.kind];
   const meta=[it.lender,it.total?((it.kind==='chit'?'Total ':'Loan ')+fmt(it.total)):''].filter(Boolean).join(' · ');
   return '<button class="card item plain" data-act="edititem" data-id="'+it.id+'"><div class="ih"><div><b>'+esc(it.name)+'</b><small>'+esc(meta||KL[it.kind])+'</small></div>'+(s.N?'<span class="pct n">'+pct+'%</span>':'')+'</div>'+strip(it)+
-  '<div class="g3"><div><span>'+perLabel(it)+'</span><b>'+fmt(it.amount)+'</b></div><div><span>Paid</span><b>'+s.n+(s.N?' of '+s.N:'')+'</b></div><div><span>Paid so far</span><b class="gr">'+fmt(s.paidAmt)+'</b></div>'+
-  (s.N?'<div><span>'+balLbl+'</span><b class="rd">'+fmt(s.bal)+'</b></div>':'')+
-  '<div><span>Next due</span><b>'+(s.next?fd(s.next):'—')+'</b></div>'+(s.end?'<div><span>Last due</span><b>'+fd(s.end)+'</b></div>':'')+'</div>'+
+  '<div class="g3"><div><span>'+perLabel(it)+'</span><b>'+fmt(it.amount)+'</b></div><div><span>Paid</span><b>'+s.n+(s.N?' of '+s.N:'')+'</b></div>'+
+  (s.N?'<div><span>'+balLbl+'</span><b class="rd">'+fmt(s.bal)+'</b></div>':'<div></div>')+'</div>'+
+  '<div style="margin-top:10px;font-size:13px;color:var(--mu)">Next due <b style="color:var(--tx)">'+(s.next?fd(s.next):'none')+'</b>'+(s.end?' · last '+fd(s.end):'')+'</div>'+
   (it.warn?'<div class="warn">'+esc(it.warn)+'</div>':'')+'</button>';
 }
 function vDebts(){
@@ -440,7 +451,7 @@ function vDebts(){
   const left=loans.reduce((a,i)=>a+stats(i).bal,0),load=loans.filter(i=>stats(i).remN>0).reduce((a,i)=>a+i.amount/(i.every||1),0);
   const cleft=chits.reduce((a,i)=>a+stats(i).bal,0),cpaid=chits.reduce((a,i)=>a+stats(i).paidAmt,0);
   const owed=S.cards.reduce((a,c)=>a+cardOut(c,B),0);
-  let h='<section class="card plain"><div class="sum"><div><span class="lbl">Loans and EMIs left to pay</span><b class="rd">'+fmt(left)+'</b></div><div><span class="lbl">Monthly EMI load</span><b>'+fmt(load)+'</b></div><div><span class="lbl">Card outstanding</span><b class="rd">'+fmt(owed)+'</b></div><div><span class="lbl">Chitty paid in</span><b class="gr">'+fmt(cpaid)+'</b></div></div></section>';
+  let h='<section class="card plain"><div class="sum"><div><span class="lbl">Loans and EMIs left to pay</span><b class="rd">'+fmt(left)+'</b></div><div><span class="lbl">EMIs every month</span><b>'+fmt(load)+'</b></div></div></section>';
   h+='<p class="note">Balance to pay is the remaining instalments times the EMI, so it includes interest. Each box in the strip is one instalment.</p>';
   if(loans.length)h+='<h2>Loans and EMIs</h2>'+loans.map(itemCard).join('');
   if(chits.length)h+='<h2>Chitty ('+fmt(cleft)+' left to pay)</h2>'+chits.map(itemCard).join('');
@@ -450,7 +461,7 @@ function vDebts(){
   for(const c of S.cards){
     const o=cardOut(c,B),u=c.limit?Math.min(100,Math.max(0,o/c.limit*100)):0;
     const cb=S.items.find(i=>i.kind==='cardbill'&&i.cardId===c.id);const nk=cb?nextUnpaid(cb):null;
-    h+='<button class="card item plain" data-act="card" data-id="'+c.id+'"><div class="ih"><div><b>'+esc(c.name)+'</b><small>Bill on the '+c.billDay+'th, pay by the '+c.dueDay+'th</small></div><span class="pct n">'+Math.round(u)+'%</span></div><div class="bar '+(u>80?'hot':u>50?'mid':'')+'" style="margin:0 0 12px"><i style="width:'+u+'%"></i></div><div class="g3"><div><span>Outstanding</span><b class="rd">'+fmt(o)+'</b></div><div><span>Available</span><b>'+fmt(Math.max(0,c.limit-o))+'</b></div><div><span>Limit</span><b>'+fmt(c.limit)+'</b></div>'+(nk?'<div><span>Next bill due</span><b>'+fd(dueOf(cb,nk))+'</b></div>':'')+'</div></button>';
+    h+='<button class="card item plain" data-act="card" data-id="'+c.id+'"><div class="ih"><div><b>'+esc(c.name)+'</b><small>'+esc(cardLine(c))+'</small></div><span class="pct n">'+Math.round(u)+'%</span></div><div class="bar '+(u>80?'hot':u>50?'mid':'')+'" style="margin:0 0 12px"><i style="width:'+u+'%"></i></div><div class="g3"><div><span>Owed</span><b class="rd">'+fmt(o)+'</b></div><div><span>Available</span><b>'+fmt(Math.max(0,c.limit-o))+'</b></div><div><span>Limit</span><b>'+fmt(c.limit)+'</b></div></div><div style="margin-top:10px;font-size:13px;color:var(--mu)">Bill date <b style="color:var(--tx)">'+c.billDay+'th</b> · due date <b style="color:var(--tx)">'+c.dueDay+'th</b></div></button>';
   }
   h+='<button class="btn ghost" data-act="newitem">Add a loan, chitty, bill or insurance</button><button class="btn ghost" data-act="newcard">Add a credit card</button>';
   return h;
@@ -465,7 +476,7 @@ function vMore(){
   let h='';
   if(!standalone&&!S.settings.hintOff)h+='<div class="hint"><b>Install on your iPhone.</b> In Safari tap Share, then Add to Home Screen. It then opens full screen like an app and works offline. <button class="mini" data-act="hintoff">Hide</button></div>';
   h+='<h2>Where the money went</h2><div class="mn"><button data-act="mnav" data-w="S" data-d="-1" aria-label="Previous month">‹</button><b>'+ymLabel(ym)+'</b><button data-act="mnav" data-w="S" data-d="1" aria-label="Next month">›</button></div>';
-  h+='<section class="card plain"><div class="g3"><div><span>Expenses</span><b>'+fmt(spent)+'</b></div><div><span>Income</span><b class="gr">'+fmt(inc)+'</b></div><div><span>Loans and bills paid</span><b>'+fmt(paid)+'</b></div></div>';
+  h+='<section class="card plain"><span class="lbl">Spent on expenses</span><b style="font-size:24px;letter-spacing:-.02em">'+fmt(spent)+'</b>';
   if(rows.length){h+='<div style="margin-top:14px">'+rows.map(([c,v])=>'<div style="margin-bottom:11px"><div style="display:flex;justify-content:space-between;font-size:13.5px"><span>'+iconOf(S.cats,c)+' '+esc(c)+'</span><span class="n">'+fmt(v)+' <span class="mu">'+Math.round(v/spent*100)+'%</span></span></div><div class="bar" style="margin-top:5px"><i style="width:'+Math.round(v/rows[0][1]*100)+'%"></i></div></div>').join('')+'</div>'}
   else h+='<div class="empty" style="padding:14px 0 0">No expenses this month yet.</div>';
   h+='</section>';
@@ -498,9 +509,9 @@ function arm(el){if(el.dataset.armed)return true;el.dataset.armed='1';const t=el
 function sheetPay(id,k){
   const it=S.items.find(i=>i.id===id);if(!it)return;
   const cb=it.kind==='cardbill';const due=dueOf(it,k);
-  const amt=r2(itemAmt(it));
+  const amt=r2(itemAmt(it,k));const ci=it.cardId?cardInfo(it,k):null;
   ui.sel.pfrom=cb?(validWallet(S.settings.lastFrom,false)?S.settings.lastFrom:S.accounts[0].id):(it.payFrom&&(it.payFrom==='none'||validWallet(it.payFrom))?it.payFrom:'none');
-  sheet('<h3>'+(cb?'Pay card bill':'Mark as paid')+'</h3><p class="sub">'+esc(it.name)+' · '+esc(instLabel(it,k))+' · due '+fd(due)+'</p><span class="lbl">Amount</span>'+amtField('p_amt',amt)+'<span class="lbl">'+(cb?'Pay from':'Money leaves from')+'</span>'+walletChips('pfrom',ui.sel.pfrom,{cards:!cb,none:!cb})+'<span class="lbl">Date paid</span><input id="p_date" type="date" class="in" value="'+today()+'" style="margin-bottom:12px"><button class="btn" data-act="pay-go" data-id="'+it.id+'" data-k="'+k+'">Confirm payment</button><button class="btn ghost" data-act="close">Cancel</button>');
+  sheet('<h3>'+(cb?'Pay card bill':'Mark as paid')+'</h3><p class="sub">'+esc(it.name)+' · '+esc(instLabel(it,k))+' · due '+fd(due)+'</p>'+(ci&&!ci.billed?'<p class="sub">Not billed yet (bills on '+fd(ci.bill,false)+'). Paying now just lowers what you owe.</p>':'')+'<span class="lbl">Amount</span>'+amtField('p_amt',amt)+'<span class="lbl">'+(cb?'Pay from':'Money leaves from')+'</span>'+walletChips('pfrom',ui.sel.pfrom,{cards:!cb,none:!cb})+'<span class="lbl">Date paid</span><input id="p_date" type="date" class="in" value="'+today()+'" style="margin-bottom:12px"><button class="btn" data-act="pay-go" data-id="'+it.id+'" data-k="'+k+'">Confirm payment</button><button class="btn ghost" data-act="close">Cancel</button>');
 }
 function sheetUnpay(id,k){
   const it=S.items.find(i=>i.id===id);if(!it)return;
@@ -520,7 +531,7 @@ function sheetAccount(id){
 }
 function sheetCard(id){
   const c=id?S.cards.find(x=>x.id===id):null;const B=bal();
-  sheet('<h3>'+(c?esc(c.name):'New credit card')+'</h3><p class="sub">Only the card name and the last 4 digits if you like. Never the full number.</p><span class="lbl">Name</span><input id="c_name" class="in" value="'+esc(c?c.name:'')+'" placeholder="e.g. SBI Card" style="margin-bottom:14px" autocomplete="off"><div class="two"><div><span class="lbl">Credit limit</span><input id="c_lim" class="in n" inputmode="decimal" value="'+(c?c.limit:'')+'"></div><div><span class="lbl">Outstanding now</span><input id="c_out" class="in n" inputmode="decimal" value="'+(c?r2(cardOut(c,B)):'')+'"></div></div><div class="two"><div><span class="lbl">Bill date (day of month)</span><input id="c_bill" class="in n" inputmode="numeric" value="'+(c?c.billDay:'')+'"></div><div><span class="lbl">Due date (day of month)</span><input id="c_due" class="in n" inputmode="numeric" value="'+(c?c.dueDay:'')+'"></div></div><button class="btn" data-act="card-save" data-id="'+(c?c.id:'')+'">Save</button>'+(c?'<button class="btn ghost" data-act="card-pay" data-id="'+c.id+'">Pay card bill</button><button class="btn danger" data-act="card-del" data-id="'+c.id+'">Delete card</button>':'')+'<button class="btn ghost" data-act="close">Cancel</button>');
+  sheet('<h3>'+(c?esc(c.name):'New credit card')+'</h3><p class="sub">The amount owed counts as not billed yet. It becomes a bill on the bill date.</p><span class="lbl">Name</span><input id="c_name" class="in" value="'+esc(c?c.name:'')+'" placeholder="e.g. SBI Card" style="margin-bottom:14px" autocomplete="off"><div class="two"><div><span class="lbl">Credit limit</span><input id="c_lim" class="in n" inputmode="decimal" value="'+(c?c.limit:'')+'"></div><div><span class="lbl">Outstanding now</span><input id="c_out" class="in n" inputmode="decimal" value="'+(c?r2(cardOut(c,B)):'')+'"></div></div><div class="two"><div><span class="lbl">Bill date (day of month)</span><input id="c_bill" class="in n" inputmode="numeric" value="'+(c?c.billDay:'')+'"></div><div><span class="lbl">Due date (day of month)</span><input id="c_due" class="in n" inputmode="numeric" value="'+(c?c.dueDay:'')+'"></div></div><button class="btn" data-act="card-save" data-id="'+(c?c.id:'')+'">Save</button>'+(c?'<button class="btn ghost" data-act="card-pay" data-id="'+c.id+'">Pay card bill</button><button class="btn danger" data-act="card-del" data-id="'+c.id+'">Delete card</button>':'')+'<button class="btn ghost" data-act="close">Cancel</button>');
 }
 function sheetTransfer(){
   const banks=S.accounts;
@@ -534,10 +545,10 @@ function sheetText(title,ph,act,extra){
 function sheetItem(id){
   const it=id?S.items.find(i=>i.id===id):null;
   const d=it||{name:'',kind:'bill',lender:'',amount:'',total:'',start:today(),every:1,count:0,paid:[],payFrom:'none'};
-  ui.sel.ikind=d.kind;ui.sel.ievery=String(d.every);ui.sel.ifrom=(d.payFrom&&(d.payFrom==='none'||validWallet(d.payFrom)))?d.payFrom:'none';
+  ui.sel.ikind=d.kind;ui.sel.ievery=String(d.every);ui.sel.icard=d.cardId||'none';ui.sel.ifrom=(d.payFrom&&(d.payFrom==='none'||validWallet(d.payFrom)))?d.payFrom:'none';
   const kinds=['loan','emi','chit','insurance','bill'];
   const ev=[[1,'Monthly'],[3,'3 months'],[6,'6 months'],[12,'Yearly']];
-  sheet('<h3>'+(it?'Edit '+esc(it.name):'Add a payment plan')+'</h3><p class="sub">Loans, card EMIs, chitty, insurance premiums and fixed bills.</p><span class="lbl">Name</span><input id="i_name" class="in" value="'+esc(d.name)+'" placeholder="e.g. Bike loan" style="margin-bottom:14px" autocomplete="off"><span class="lbl">Type</span><div class="chips">'+kinds.map(k=>chip('ikind',k,KL[k],'',ui.sel.ikind===k)).join('')+'</div><div class="two"><div><span class="lbl">Amount each time</span><input id="i_amt" class="in n" inputmode="decimal" value="'+(d.amount?r2(d.amount):'')+'"></div><div><span class="lbl">Total (loan or chit value)</span><input id="i_total" class="in n" inputmode="decimal" value="'+(d.total||'')+'"></div></div><span class="lbl">Lender or note</span><input id="i_lender" class="in" value="'+esc(d.lender||'')+'" style="margin-bottom:14px" autocomplete="off"><span class="lbl">Repeats</span><div class="chips">'+ev.map(e=>chip('ievery',String(e[0]),e[1],'',ui.sel.ievery===String(e[0]))).join('')+'</div><div class="two"><div><span class="lbl">First due date</span><input id="i_start" type="date" class="in" value="'+d.start+'"></div><div><span class="lbl">Number of payments (0 = no end)</span><input id="i_count" class="in n" inputmode="numeric" value="'+(d.count||0)+'"></div></div><div class="two"><div><span class="lbl">Already paid</span><input id="i_paid" class="in n" inputmode="numeric" value="'+d.paid.length+'"></div><div></div></div><span class="lbl">Usually paid from</span>'+walletChips('ifrom',ui.sel.ifrom,{none:true})+'<button class="btn" data-act="item-save" data-id="'+(it?it.id:'')+'">Save</button>'+(it?'<button class="btn danger" data-act="item-del" data-id="'+it.id+'">Delete this plan</button>':'')+'<button class="btn ghost" data-act="close">Cancel</button>');
+  sheet('<h3>'+(it?'Edit '+esc(it.name):'Add a payment plan')+'</h3><p class="sub">Loans, card EMIs, chitty, insurance premiums and fixed bills.</p><span class="lbl">Name</span><input id="i_name" class="in" value="'+esc(d.name)+'" placeholder="e.g. Bike loan" style="margin-bottom:14px" autocomplete="off"><span class="lbl">Type</span><div class="chips">'+kinds.map(k=>chip('ikind',k,KL[k],'',ui.sel.ikind===k)).join('')+'</div><div class="two"><div><span class="lbl">Amount each time</span><input id="i_amt" class="in n" inputmode="decimal" value="'+(d.amount?r2(d.amount):'')+'"></div><div><span class="lbl">Total (loan or chit value)</span><input id="i_total" class="in n" inputmode="decimal" value="'+(d.total||'')+'"></div></div><span class="lbl">Lender or note</span><input id="i_lender" class="in" value="'+esc(d.lender||'')+'" style="margin-bottom:14px" autocomplete="off"><span class="lbl">Card EMI only: which card bills it? Use the card due date as first due date.</span><div class="chips">'+chip('icard','none','Not on a card','',ui.sel.icard==='none')+S.cards.map(c=>chip('icard',c.id,esc(c.name),'',ui.sel.icard===c.id)).join('')+'</div><span class="lbl">Repeats</span><div class="chips">'+ev.map(e=>chip('ievery',String(e[0]),e[1],'',ui.sel.ievery===String(e[0]))).join('')+'</div><div class="two"><div><span class="lbl">First due date</span><input id="i_start" type="date" class="in" value="'+d.start+'"></div><div><span class="lbl">Number of payments (0 = no end)</span><input id="i_count" class="in n" inputmode="numeric" value="'+(d.count||0)+'"></div></div><div class="two"><div><span class="lbl">Already paid</span><input id="i_paid" class="in n" inputmode="numeric" value="'+d.paid.length+'"></div><div></div></div><span class="lbl">Usually paid from</span>'+walletChips('ifrom',ui.sel.ifrom,{none:true})+'<button class="btn" data-act="item-save" data-id="'+(it?it.id:'')+'">Save</button>'+(it?'<button class="btn danger" data-act="item-del" data-id="'+it.id+'">Delete this plan</button>':'')+'<button class="btn ghost" data-act="close">Cancel</button>');
 }
 function sheetPin(){
   sheet('<h3>'+(S.settings.pinHash?'Change or remove PIN':'Set a PIN')+'</h3><p class="sub">4 digits. It keeps casual eyes out. If you forget it, you will need to erase the app and restore a backup.</p><span class="lbl">New PIN</span><input id="pin1" class="in" type="password" inputmode="numeric" maxlength="4" style="margin-bottom:12px"><span class="lbl">Repeat PIN</span><input id="pin2" class="in" type="password" inputmode="numeric" maxlength="4" style="margin-bottom:12px"><button class="btn" data-act="pin-save">Save PIN</button>'+(S.settings.pinHash?'<button class="btn danger" data-act="pin-off">Remove PIN</button>':'')+'<button class="btn ghost" data-act="close">Cancel</button>');
@@ -580,7 +591,7 @@ async function exportBackup(){
 function importText(txt){
   let o;try{o=JSON.parse(txt)}catch(e){return toast('That is not a valid backup','err')}
   if(!o||!Array.isArray(o.items)||!Array.isArray(o.accounts)||!Array.isArray(o.tx)||!Array.isArray(o.cards))return toast('That is not a FinDeck backup','err');
-  S=o;S.settings=S.settings||{};save();closeSheet();render();toast('Backup restored');
+  S=migrate(o);S.settings=S.settings||{};save();closeSheet();render();toast('Backup restored');
 }
 
 /* ================= actions ================= */
@@ -604,6 +615,7 @@ function act(a,el){
       addTx({kind:'income',title:src,cat:src,amount:amt,note:$('#inote').value.trim(),date:$('#idate').value||today(),fx:[{a:to,d:amt}],to});
       toast(fmt(amt)+' income added');render(true);break}
     case'newcat':sheetText('New category','e.g. Pets','cat-save');break;
+    case'catmore':ui.catMore=true;render(true);break;
     case'cat-save':{const v=$('#x_in').value.trim();if(!v)return;if(!S.cats.find(c=>c[0].toLowerCase()===v.toLowerCase()))S.cats.splice(S.cats.length-1,0,[v,'•']);ui.sel.cat=v;save();closeSheet();render(true);break}
     case'duerow':{const it=S.items.find(i=>i.id===el.dataset.id),k=+el.dataset.k;if(!it)break;it.paid.includes(k)?sheetUnpay(it.id,k):sheetPay(it.id,k);break}
     case'pay-go':{
@@ -643,11 +655,10 @@ function act(a,el){
       let bd=parseInt($('#c_bill').value,10),dd=parseInt($('#c_due').value,10);
       if(!(bd>=1&&bd<=31&&dd>=1&&dd<=31))return toast('Bill and due dates must be 1 to 31','err');
       const id=el.dataset.id;
-      if(id){const c=S.cards.find(x=>x.id===id);const cur=cardOut(c,bal());c.opening=r2(c.opening+(out-cur));c.name=name;c.limit=lim;c.billDay=bd;c.dueDay=dd;
-        const cb=S.items.find(i=>i.kind==='cardbill'&&i.cardId===id);if(cb){const s=pd(cb.start);cb.start=ymd(new Date(s.getFullYear(),s.getMonth(),Math.min(dd,new Date(s.getFullYear(),s.getMonth()+1,0).getDate())));cb.name=name+' bill'}}
+      if(id){const c=S.cards.find(x=>x.id===id);const cur=cardOut(c,bal());const changed=c.billDay!==bd||c.dueDay!==dd;c.opening=r2(c.opening+(out-cur));c.name=name;c.limit=lim;c.billDay=bd;c.dueDay=dd;
+        const cb=S.items.find(i=>i.kind==='cardbill'&&i.cardId===id);if(cb){if(changed){if(!cb.paid.length)cb.start=ymd(cycleDue(c,today()));else{const s=pd(cb.start);cb.start=ymd(new Date(s.getFullYear(),s.getMonth(),Math.min(dd,new Date(s.getFullYear(),s.getMonth()+1,0).getDate())))}}cb.name=name+' bill'}}
       else{const cid='c_'+Date.now().toString(36);S.cards.push({id:cid,name,limit:lim,opening:out,billDay:bd,dueDay:dd});
-        const t=new Date();let cand=new Date(t.getFullYear(),t.getMonth(),Math.min(dd,new Date(t.getFullYear(),t.getMonth()+1,0).getDate()));if(ymd(cand)<today())cand=addM(t.getFullYear(),t.getMonth()+1,dd,1);
-        S.items.push({id:'i_'+cid,name:name+' bill',kind:'cardbill',cardId:cid,amount:0,start:ymd(cand),every:1,count:0,paid:[]})}
+        S.items.push({id:'i_'+cid,name:name+' bill',kind:'cardbill',cardId:cid,amount:0,start:ymd(cycleDue({billDay:bd,dueDay:dd},today())),every:1,count:0,paid:[]})}
       save();closeSheet();render(true);break}
     case'card-pay':{const cb=S.items.find(i=>i.kind==='cardbill'&&i.cardId===el.dataset.id);if(!cb)return toast('No bill schedule for this card','err');const k=nextUnpaid(cb);sheetPay(cb.id,k);break}
     case'card-del':{if(!arm(el))return;const id=el.dataset.id;S.cards=S.cards.filter(c=>c.id!==id);S.items=S.items.filter(i=>!(i.kind==='cardbill'&&i.cardId===id));save();closeSheet();render(true);break}
@@ -663,7 +674,7 @@ function act(a,el){
       const name=$('#i_name').value.trim(),amount=num($('#i_amt').value),start=$('#i_start').value;
       if(!name)return toast('Enter a name','err');if(!(amount>0))return toast('Enter the amount','err');if(!start)return toast('Pick the first due date','err');
       const count=Math.max(0,parseInt($('#i_count').value,10)||0);let pn=Math.max(0,parseInt($('#i_paid').value,10)||0);if(count&&pn>count)pn=count;
-      const id=el.dataset.id;const f={name,kind:ui.sel.ikind,lender:$('#i_lender').value.trim(),amount,total:num($('#i_total').value)||0,start,every:+ui.sel.ievery||1,count,payFrom:ui.sel.ifrom};
+      const id=el.dataset.id;const f={name,kind:ui.sel.ikind,lender:$('#i_lender').value.trim(),amount,total:num($('#i_total').value)||0,start,every:+ui.sel.ievery||1,count,payFrom:ui.sel.ifrom,cardId:(ui.sel.ikind==='emi'&&ui.sel.icard&&ui.sel.icard!=='none')?ui.sel.icard:undefined};
       if(id){const it=S.items.find(i=>i.id===id);const orig=it.paid.length;Object.assign(it,f);delete it.warn;if(pn!==orig)it.paid=Array.from({length:pn},(_,i)=>i+1)}
       else S.items.push(Object.assign({id:'i_'+Date.now().toString(36),paid:Array.from({length:pn},(_,i)=>i+1)},f));
       save();closeSheet();toast('Saved');render(true);break}
@@ -708,7 +719,11 @@ async function boot(){
   try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist()}catch(e){}
   if(S.settings.pinHash)showLock();
   render();
-  if('serviceWorker' in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('sw.js').catch(()=>{});
+  if('serviceWorker' in navigator&&location.protocol!=='file:'){
+    const had=!!navigator.serviceWorker.controller;let rl=false;
+    navigator.serviceWorker.addEventListener('controllerchange',()=>{if(had&&!rl){rl=true;location.reload()}});
+    navigator.serviceWorker.register('sw.js').catch(()=>{});
+  }
 }
 window.FD={get S(){return S},ui,render,act,stats,duesRows,dueOf,kInMonth,bal,totals,alerts,fmt};
 boot();
